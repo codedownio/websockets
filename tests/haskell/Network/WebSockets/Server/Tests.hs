@@ -12,7 +12,7 @@ import           Control.Concurrent             (forkIO, killThread,
                                                  threadDelay)
 import           Control.Concurrent.Async       (Async, async, cancel)
 import           Control.Exception              (SomeException, catch, handle)
-import           Control.Monad                  (forever, replicateM, unless)
+import           Control.Monad                  (forM_, forever, replicateM, unless)
 import           Data.IORef                     (IORef, newIORef, readIORef,
                                                  writeIORef)
 
@@ -41,6 +41,7 @@ tests = testGroup "Network.WebSockets.Server.Tests"
     , testCase "onPong"               testOnPong
     , testCase "ipv6 server"          testIpv6Server
     , testCase "reject request"       testRejectRequest
+    , testCase "interrupted send"     testInterruptedSend
     ]
 
 
@@ -183,3 +184,41 @@ expectCloseException conn msg = act `catch` handler
         handler ConnectionClosed = error "Unexpected connection closed"
         handler (ParseException _) = error "Unexpected parse exception"
         handler (UnicodeException _) = error "Unexpected unicode exception"
+
+
+--------------------------------------------------------------------------------
+-- | Kill a thread partway through sending a large message, then send a small
+-- one. The client must only see whole messages: a frame cut short would make
+-- it read the next frame's header as payload.
+testInterruptedSend :: Assertion
+testInterruptedSend = do
+    serverThread <- async $ runServer "127.0.0.1" 42942 server
+    waitSome
+    received <- runClient "127.0.0.1" 42942 "/" client
+    cancel serverThread
+    all (`elem` [big, "after"]) received @=? True
+    length (filter (== "after") received) @=? rounds
+  where
+    rounds = 20 :: Int
+    big = BL.replicate (8 * 1024 * 1024) 120
+
+    server :: ServerApp
+    server pending = do
+        conn <- acceptRequest pending
+        forM_ [1 .. rounds] $ \_ -> do
+            sender <- forkIO $ sendTextData conn big
+            threadDelay 1000
+            killThread sender
+            sendTextData conn ("after" :: BL.ByteString)
+        sendTextData conn ("done" :: BL.ByteString)
+        _ <- receiveDataMessage conn `catch` \(_ :: SomeException) -> return (Text "" Nothing)
+        return ()
+
+    client :: ClientApp [BL.ByteString]
+    client conn = go []
+      where
+        go acc = do
+            msg <- receiveData conn
+            if msg == "done"
+                then return (reverse acc)
+                else go (msg : acc)
