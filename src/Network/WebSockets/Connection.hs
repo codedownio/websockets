@@ -48,11 +48,14 @@ module Network.WebSockets.Connection
 import           Control.Concurrent                              (forkIO,
                                                                   threadDelay)
 import qualified Control.Concurrent.Async                        as Async
-import           Control.Concurrent.MVar                         (MVar, newEmptyMVar, newMVar, tryPutMVar, withMVar)
+import           Control.Concurrent.MVar                         (MVar, newEmptyMVar, newMVar, putMVar, readMVar, tryPutMVar, withMVar)
 import           Control.Exception                               (AsyncException,
+                                                                  SomeException,
                                                                   fromException,
                                                                   handle,
-                                                                  throwIO)
+                                                                  mask_,
+                                                                  throwIO,
+                                                                  try)
 import           Control.Monad                                   (foldM, unless,
                                                                   when)
 import qualified Data.ByteString                                 as B
@@ -328,10 +331,19 @@ send conn = sendAll conn . return
 
 --------------------------------------------------------------------------------
 
+-- | The write happens on a thread of its own, which holds the send lock until
+-- every frame is on the wire. A frame declares its length up front, so one cut
+-- short would have the peer read the next frame as its payload; if the caller
+-- gets an asynchronous exception while waiting, it stops waiting but the write
+-- still finishes.
 sendAll :: Connection -> [Message] -> IO ()
 sendAll _    []   = return ()
-sendAll conn msgs =
-    withMVar (connectionSendLock conn) $ \() -> do
+sendAll conn msgs = do
+    done <- newEmptyMVar
+    _ <- mask_ $ forkIO $ try write >>= putMVar done
+    readMVar done >>= either (throwIO :: SomeException -> IO ()) return
+  where
+    write = withMVar (connectionSendLock conn) $ \() -> do
         alreadySentClose <- readIORef (connectionSentClose conn)
         case alreadySentClose of
             True ->
@@ -340,7 +352,7 @@ sendAll conn msgs =
                 when (any isCloseMessage msgs) $
                     writeIORef (connectionSentClose conn) True
                 connectionWrite conn msgs
-  where
+
     isCloseMessage (ControlMessage (Close _ _)) = True
     isCloseMessage _                            = False
 
