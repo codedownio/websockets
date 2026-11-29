@@ -44,6 +44,7 @@ tests = testGroup "Network.WebSockets.Server.Tests"
     , testCase "reject request"       testRejectRequest
     , testCase "stop the server"      testStopServer
     , testCase "interrupted send"     testInterruptedSend
+    , testCase "interrupted receive"  testInterruptedReceive
     ]
 
 
@@ -229,6 +230,45 @@ testInterruptedSend = do
     client conn = go []
       where
         go acc = do
+            msg <- receiveData conn
+            if msg == "done"
+                then return (reverse acc)
+                else go (msg : acc)
+
+
+--------------------------------------------------------------------------------
+-- | Interrupt receives partway through large messages: every message still
+-- arrives whole.
+testInterruptedReceive :: Assertion
+testInterruptedReceive = do
+    serverThread <- async $ runServer "127.0.0.1" 42943 server
+    waitSome
+    received <- runClient "127.0.0.1" 42943 "/" client
+    cancel serverThread
+    all (== big) received @=? True
+  where
+    rounds = 40 :: Int
+    -- Read as a frame header, a payload byte gives an unknown opcode
+    big = BL.replicate (4 * 1024 * 1024) 0x8c
+
+    server :: ServerApp
+    server pending = do
+        conn <- acceptRequest pending
+        forM_ [1 .. rounds] $ \_ -> sendBinaryData conn big
+        sendBinaryData conn ("done" :: BL.ByteString)
+        _ <- receiveDataMessage conn `catch` \(_ :: SomeException) -> return (Text "" Nothing)
+        return ()
+
+    client :: ClientApp [BL.ByteString]
+    client conn = go []
+      where
+        go acc = do
+            interrupted <- timeout 1000 (receiveData conn)
+            case interrupted of
+                Just "done" -> return (reverse acc)
+                Just msg    -> next (msg : acc)
+                Nothing     -> next acc
+        next acc = do
             msg <- receiveData conn
             if msg == "done"
                 then return (reverse acc)

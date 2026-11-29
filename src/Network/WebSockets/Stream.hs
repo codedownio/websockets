@@ -14,7 +14,7 @@ module Network.WebSockets.Stream
 
 import           Control.Concurrent.MVar        (MVar, newEmptyMVar, newMVar,
                                                  putMVar, takeMVar, withMVar)
-import           Control.Exception              (SomeException, SomeAsyncException, throwIO, catch, try, fromException)
+import           Control.Exception              (SomeException, SomeAsyncException, throwIO, catch, try, fromException, mask_)
 import           Control.Monad                  (forM_)
 import qualified Data.Attoparsec.ByteString     as Atto
 import qualified Data.Binary.Get                as BIN
@@ -37,10 +37,11 @@ import           Network.WebSockets.Types
 
 
 --------------------------------------------------------------------------------
--- | State of the stream
+-- | State of the stream, with the input read but not yet parsed, newest chunk
+-- first
 data StreamState
-    = Closed !B.ByteString  -- Remainder
-    | Open   !B.ByteString  -- Buffer
+    = Closed ![B.ByteString]  -- Remainder
+    | Open   ![B.ByteString]  -- Buffer
 
 
 --------------------------------------------------------------------------------
@@ -70,7 +71,7 @@ makeStream
     -> (Maybe BL.ByteString -> IO ())  -- ^ Writing
     -> IO Stream                       -- ^ Resulting stream
 makeStream receive send = do
-    ref         <- newIORef (Open B.empty)
+    ref         <- newIORef (Open [])
     receiveLock <- newMVar ()
     sendLock    <- newMVar ()
     return $ Stream (receive' ref receiveLock) (send' ref sendLock) ref
@@ -144,36 +145,50 @@ makeEchoStream = do
 
 
 --------------------------------------------------------------------------------
+-- | Read a chunk and record it in the stream state along with the input before
+-- it, so that a parse interrupted by an async exception leaves everything it
+-- read for the next one. Masked so the exception can't arrive between the read
+-- and the record.
+readChunk :: Stream -> [B.ByteString] -> IO (Maybe B.ByteString)
+readChunk stream pending = mask_ $ do
+    mbBs <- streamIn stream
+    forM_ mbBs $ \bs -> writeIORef (streamState stream) (Open (bs : pending))
+    return mbBs
+
+
+--------------------------------------------------------------------------------
 parseBin :: Stream -> BIN.Get a -> IO (Maybe a)
 parseBin stream parser = do
     state <- readIORef (streamState stream)
     case state of
         Closed remainder
-            | B.null remainder -> return Nothing
-            | otherwise        -> go (BIN.runGetIncremental parser `BIN.pushChunk` remainder) True
+            | all B.null remainder -> return Nothing
+            | otherwise            -> go (start remainder) remainder True
         Open buffer
-            | B.null buffer -> do
-                mbBs <- streamIn stream
+            | all B.null buffer -> do
+                mbBs <- readChunk stream []
                 case mbBs of
                     Nothing -> do
-                        writeIORef (streamState stream) (Closed B.empty)
+                        writeIORef (streamState stream) (Closed [])
                         return Nothing
-                    Just bs -> go (BIN.runGetIncremental parser `BIN.pushChunk` bs) False
-            | otherwise     -> go (BIN.runGetIncremental parser `BIN.pushChunk` buffer) False
+                    Just bs -> go (start [bs]) [bs] False
+            | otherwise         -> go (start buffer) buffer False
   where
-    -- Buffer is empty when entering this function.
-    go (BIN.Done remainder _ x) closed = do
+    start pending = BIN.runGetIncremental parser `BIN.pushChunks`
+        BL.fromChunks (reverse pending)
+
+    go (BIN.Done remainder _ x) _ closed = do
         writeIORef (streamState stream) $
-            if closed then Closed remainder else Open remainder
+            if closed then Closed [remainder] else Open [remainder]
         return (Just x)
-    go (BIN.Partial f) closed
-        | closed    = go (f Nothing) True
+    go (BIN.Partial f) pending closed
+        | closed    = go (f Nothing) pending True
         | otherwise = do
-            mbBs <- streamIn stream
+            mbBs <- readChunk stream pending
             case mbBs of
-                Nothing -> go (f Nothing) True
-                Just bs -> go (f (Just bs)) False
-    go (BIN.Fail _ _ err) _ = throwIO (ParseException err)
+                Nothing -> go (f Nothing) pending True
+                Just bs -> go (f (Just bs)) (bs : pending) False
+    go (BIN.Fail _ _ err) _ _ = throwIO (ParseException err)
 
 
 parse :: Stream -> Atto.Parser a -> IO (Maybe a)
@@ -181,31 +196,32 @@ parse stream parser = do
     state <- readIORef (streamState stream)
     case state of
         Closed remainder
-            | B.null remainder -> return Nothing
-            | otherwise        -> go (Atto.parse parser remainder) True
+            | all B.null remainder -> return Nothing
+            | otherwise            -> go (start remainder) remainder True
         Open buffer
-            | B.null buffer -> do
-                mbBs <- streamIn stream
+            | all B.null buffer -> do
+                mbBs <- readChunk stream []
                 case mbBs of
                     Nothing -> do
-                        writeIORef (streamState stream) (Closed B.empty)
+                        writeIORef (streamState stream) (Closed [])
                         return Nothing
-                    Just bs -> go (Atto.parse parser bs) False
-            | otherwise     -> go (Atto.parse parser buffer) False
+                    Just bs -> go (start [bs]) [bs] False
+            | otherwise         -> go (start buffer) buffer False
   where
-    -- Buffer is empty when entering this function.
-    go (Atto.Done remainder x) closed = do
+    start pending = Atto.parse parser (B.concat (reverse pending))
+
+    go (Atto.Done remainder x) _ closed = do
         writeIORef (streamState stream) $
-            if closed then Closed remainder else Open remainder
+            if closed then Closed [remainder] else Open [remainder]
         return (Just x)
-    go (Atto.Partial f) closed
-        | closed    = go (f B.empty) True
+    go (Atto.Partial f) pending closed
+        | closed    = go (f B.empty) pending True
         | otherwise = do
-            mbBs <- streamIn stream
+            mbBs <- readChunk stream pending
             case mbBs of
-                Nothing -> go (f B.empty) True
-                Just bs -> go (f bs) False
-    go (Atto.Fail _ _ err) _ = throwIO (ParseException err)
+                Nothing -> go (f B.empty) pending True
+                Just bs -> go (f bs) (bs : pending) False
+    go (Atto.Fail _ _ err) _ _ = throwIO (ParseException err)
 
 
 --------------------------------------------------------------------------------
