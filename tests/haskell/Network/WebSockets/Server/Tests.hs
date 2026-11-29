@@ -20,6 +20,7 @@ import           Data.IORef                     (IORef, newIORef, readIORef,
 import qualified Data.ByteString.Lazy           as BL
 import           Data.Text                      (Text)
 import           System.Environment             (getEnvironment)
+import           System.Timeout                 (timeout)
 import           Test.Framework                 (Test, testGroup)
 import           Test.Framework.Providers.HUnit (testCase)
 import           Test.HUnit                     (Assertion, assert, (@=?))
@@ -42,6 +43,7 @@ tests = testGroup "Network.WebSockets.Server.Tests"
     , testCase "ipv6 server"          testIpv6Server
     , testCase "reject request"       testRejectRequest
     , testCase "interrupted send"     testInterruptedSend
+    , testCase "interrupted receive"  testInterruptedReceive
     ]
 
 
@@ -218,6 +220,46 @@ testInterruptedSend = do
     client conn = go []
       where
         go acc = do
+            msg <- receiveData conn
+            if msg == "done"
+                then return (reverse acc)
+                else go (msg : acc)
+
+
+--------------------------------------------------------------------------------
+-- | Interrupt receives partway through large messages, then go on receiving.
+-- Every message must arrive whole: an interrupted receive that dropped what it
+-- had read would leave the next one reading payload as a frame header.
+testInterruptedReceive :: Assertion
+testInterruptedReceive = do
+    serverThread <- async $ runServer "127.0.0.1" 42943 server
+    waitSome
+    received <- runClient "127.0.0.1" 42943 "/" client
+    cancel serverThread
+    all (== big) received @=? True
+  where
+    rounds = 40 :: Int
+    -- Read as a frame header, a payload byte gives an unknown opcode
+    big = BL.replicate (4 * 1024 * 1024) 0x8c
+
+    server :: ServerApp
+    server pending = do
+        conn <- acceptRequest pending
+        forM_ [1 .. rounds] $ \_ -> sendBinaryData conn big
+        sendBinaryData conn ("done" :: BL.ByteString)
+        _ <- receiveDataMessage conn `catch` \(_ :: SomeException) -> return (Text "" Nothing)
+        return ()
+
+    client :: ClientApp [BL.ByteString]
+    client conn = go []
+      where
+        go acc = do
+            interrupted <- timeout 1000 (receiveData conn)
+            case interrupted of
+                Just "done" -> return (reverse acc)
+                Just msg    -> next (msg : acc)
+                Nothing     -> next acc
+        next acc = do
             msg <- receiveData conn
             if msg == "done"
                 then return (reverse acc)
