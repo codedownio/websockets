@@ -48,14 +48,11 @@ module Network.WebSockets.Connection
 import           Control.Concurrent                              (forkIO,
                                                                   threadDelay)
 import qualified Control.Concurrent.Async                        as Async
-import           Control.Concurrent.MVar                         (MVar, newEmptyMVar, newMVar, putMVar, readMVar, tryPutMVar, withMVar)
+import           Control.Concurrent.MVar                         (MVar, newEmptyMVar, tryPutMVar)
 import           Control.Exception                               (AsyncException,
-                                                                  SomeException,
                                                                   fromException,
                                                                   handle,
-                                                                  mask_,
-                                                                  throwIO,
-                                                                  try)
+                                                                  throwIO)
 import           Control.Monad                                   (foldM, unless,
                                                                   when)
 import qualified Data.ByteString                                 as B
@@ -183,7 +180,6 @@ acceptRequestWith pc ar = case find (flip compatible request) protocols of
         parse <- foldM (\x ext -> extParse ext x) parseRaw exts
 
         sentRef <- newIORef False
-        sendLock <- newMVar ()
         heartbeat <- newEmptyMVar
         let connection = Connection
                 { connectionOptions   = options
@@ -193,7 +189,7 @@ acceptRequestWith pc ar = case find (flip compatible request) protocols of
                 , connectionWrite     = write
                 , connectionHeartbeat = heartbeat
                 , connectionSentClose = sentRef
-                , connectionSendLock  = sendLock
+                , connectionExclusively = Stream.exclusively (pendingStream pc)
                 }
 
         pendingOnAccept pc connection
@@ -271,12 +267,12 @@ data Connection = Connection
     -- message but then the other party must respond. Finally, the server is in
     -- charge of closing the TCP connection. This IORef tracks if we have sent a
     -- close message and are waiting for the peer to respond.
-    , connectionSendLock  :: !(MVar ())
-    -- ^ Serializes 'sendAll' so that the 'connectionSentClose' check and the
-    -- underlying write happen atomically. Without this, two threads writing to
-    -- the same connection (e.g. a proxy forwarding data while another thread
-    -- sends the close reply) could pass the sent-close check and then have
-    -- their writes reordered, emitting a data frame after the close frame.
+    , connectionExclusively :: !(IO () -> IO ())
+    -- ^ Runs a send as one unit, see 'Stream.exclusively'. Nothing else is
+    -- sent meanwhile, so the 'connectionSentClose' check and the write can't
+    -- be reordered against another thread's (a data frame after the close
+    -- frame), and a send that has started finishes even if its caller is
+    -- interrupted.
     }
 
 
@@ -331,28 +327,18 @@ send conn = sendAll conn . return
 
 --------------------------------------------------------------------------------
 
--- | The write happens on a thread of its own, which holds the send lock until
--- every frame is on the wire. A frame declares its length up front, so one cut
--- short would have the peer read the next frame as its payload; if the caller
--- gets an asynchronous exception while waiting, it stops waiting but the write
--- still finishes.
 sendAll :: Connection -> [Message] -> IO ()
 sendAll _    []   = return ()
-sendAll conn msgs = do
-    done <- newEmptyMVar
-    _ <- mask_ $ forkIO $ try write >>= putMVar done
-    readMVar done >>= either (throwIO :: SomeException -> IO ()) return
+sendAll conn msgs = connectionExclusively conn $ do
+    alreadySentClose <- readIORef (connectionSentClose conn)
+    case alreadySentClose of
+        True ->
+            when (any isDataMessage msgs) $ throwIO ConnectionSentClose
+        False -> do
+            when (any isCloseMessage msgs) $
+                writeIORef (connectionSentClose conn) True
+            connectionWrite conn msgs
   where
-    write = withMVar (connectionSendLock conn) $ \() -> do
-        alreadySentClose <- readIORef (connectionSentClose conn)
-        case alreadySentClose of
-            True ->
-                when (any isDataMessage msgs) $ throwIO ConnectionSentClose
-            False -> do
-                when (any isCloseMessage msgs) $
-                    writeIORef (connectionSentClose conn) True
-                connectionWrite conn msgs
-
     isCloseMessage (ControlMessage (Close _ _)) = True
     isCloseMessage _                            = False
 

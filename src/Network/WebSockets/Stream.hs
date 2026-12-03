@@ -9,12 +9,19 @@ module Network.WebSockets.Stream
     , parse
     , parseBin
     , write
+    , exclusively
     , close
     ) where
 
+import           Control.Concurrent             (ThreadId, forkIOWithUnmask,
+                                                 killThread, myThreadId)
 import           Control.Concurrent.MVar        (MVar, newEmptyMVar, newMVar,
-                                                 putMVar, takeMVar, withMVar)
-import           Control.Exception              (SomeException, SomeAsyncException, throwIO, catch, try, fromException, mask_)
+                                                 putMVar, readMVar, takeMVar,
+                                                 withMVar)
+import           Control.Concurrent.STM         (STM, TVar, atomically,
+                                                 newTVarIO, readTVar, retry,
+                                                 swapTVar, throwSTM, writeTVar)
+import           Control.Exception              (SomeException, SomeAsyncException, throwIO, catch, try, fromException, mask_, onException, toException)
 import           Control.Monad                  (forM_)
 import qualified Data.Attoparsec.ByteString     as Atto
 import qualified Data.Binary.Get                as BIN
@@ -50,7 +57,17 @@ data Stream = Stream
     { streamIn    :: IO (Maybe B.ByteString)
     , streamOut   :: (Maybe BL.ByteString -> IO ())
     , streamState :: !(IORef StreamState)
+    , streamTurn  :: !(TVar Turn)
     }
+
+
+--------------------------------------------------------------------------------
+-- | Whose turn it is to write, see 'exclusively'.
+data Turn
+    = Free
+    | Taken               -- ^ The thread that will write hasn't started yet
+    | Writing !ThreadId
+    | Over                -- ^ The stream was closed
 
 
 --------------------------------------------------------------------------------
@@ -74,7 +91,8 @@ makeStream receive send = do
     ref         <- newIORef (Open [])
     receiveLock <- newMVar ()
     sendLock    <- newMVar ()
-    return $ Stream (receive' ref receiveLock) (send' ref sendLock) ref
+    turn        <- newTVarIO Free
+    return $ Stream (receive' ref receiveLock) (send' ref sendLock) ref turn
   where
     closeRef :: IORef StreamState -> IO ()
     closeRef ref = atomicModifyIORef' ref $ \state -> case state of
@@ -230,5 +248,67 @@ write stream = streamOut stream . Just
 
 
 --------------------------------------------------------------------------------
+-- | Run an action that writes to the stream as one unit:
+--
+-- - Nothing else run this way writes to the stream meanwhile.
+--
+-- - Once it has started it finishes, even if the caller gets an asynchronous
+--   exception. A frame says how long it is up front, so one cut short would
+--   have the peer read whatever is sent next as the rest of it. The action
+--   runs on a thread of its own; an interrupted caller stops waiting for it,
+--   and the next caller waits until it is done.
+--
+-- - A caller interrupted while waiting for its turn has written nothing.
+--
+-- - 'close' ends a write that is still going, so closing never waits on a peer
+--   that has stopped reading. Whoever was waiting for that write gets
+--   'ConnectionClosed', as does anyone who asks for a turn afterwards.
+--
+-- The action must not call 'exclusively' on the same stream.
+exclusively :: Stream -> IO a -> IO a
+exclusively stream action = mask_ $ do
+    -- Blocks, and so can be interrupted, only while another write is going.
+    atomically $ do
+        t <- readTVar turn
+        case t of
+            Free -> writeTVar turn Taken
+            Over -> throwSTM ConnectionClosed
+            _    -> retry
+    done <- newEmptyMVar
+    _ <- forkIOWithUnmask (\unmask -> do
+        tid     <- myThreadId
+        started <- atomically $ do
+            t <- readTVar turn
+            case t of
+                Taken -> writeTVar turn (Writing tid) >> return True
+                _     -> return False
+        result  <- if started then try (unmask action) else return closed
+        over    <- atomically giveBack
+        putMVar done $ case result of
+            Left _ | over -> closed
+            _             -> result)
+        `onException` atomically giveBack
+    readMVar done >>= either throwIO return
+  where
+    turn = streamTurn stream
+
+    closed :: Either SomeException a
+    closed = Left (toException ConnectionClosed)
+
+    -- Whether the stream was closed in the meantime
+    giveBack :: STM Bool
+    giveBack = do
+        t <- readTVar turn
+        case t of
+            Over -> return True
+            _    -> writeTVar turn Free >> return False
+
+
+--------------------------------------------------------------------------------
 close :: Stream -> IO ()
-close stream = streamOut stream Nothing
+close stream = do
+    turn <- atomically $ swapTVar (streamTurn stream) Over
+    case turn of
+        Writing tid -> killThread tid
+        _           -> return ()
+    streamOut stream Nothing
