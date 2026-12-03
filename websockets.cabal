@@ -97,6 +97,7 @@ Library
     network           >= 2.3    && < 3.3,
     random            >= 1.0.1  && < 1.4,
     SHA               >= 1.5    && < 1.7,
+    stm               >= 2.4    && < 2.6,
     streaming-commons >= 0.1    && < 0.3,
     text              >= 0.10   && < 2.2,
     entropy           >= 0.2.1  && < 0.5
@@ -156,6 +157,7 @@ Test-suite websockets-tests
     network           >= 2.3    && < 3.3,
     random            >= 1.0    && < 1.4,
     SHA               >= 1.5    && < 1.7,
+    stm               >= 2.4    && < 2.6,
     streaming-commons >= 0.1    && < 0.3,
     text              >= 0.10   && < 2.2,
     entropy           >= 0.2.1  && < 0.5
