@@ -2,6 +2,7 @@
 -- | This provides a simple stand-alone server for 'WebSockets' applications.
 -- Note that in production you want to use a real webserver such as snap or
 -- warp.
+{-# LANGUAGE CPP               #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Network.WebSockets.Server
     ( ServerApp
@@ -20,6 +21,12 @@ module Network.WebSockets.Server
 
 --------------------------------------------------------------------------------
 import qualified Control.Concurrent.Async      as Async
+#if defined(mingw32_HOST_OS)
+import           Control.Concurrent            (forkIO)
+import           Control.Concurrent.MVar       (newEmptyMVar, putMVar,
+                                                takeMVar)
+import           Control.Exception             (SomeException, try)
+#endif
 import           Control.Exception             (bracket,
                                                 bracketOnError, finally, mask_,
                                                 throwIO)
@@ -110,8 +117,27 @@ runServerWithOptions opts app = S.withSocketsDo $
                 Async.withAsyncWithUnmask
                     (\unmask -> unmask (runApp conn (serverConnectionOptions opts) app) `finally` S.close conn)
                     (\_ -> mainThread)
-        in mask_ mainThread
+        in acceptLoop (mask_ mainThread)
     )
+
+
+--------------------------------------------------------------------------------
+-- | On threaded Windows, 'S.accept' is a foreign call that an asynchronous
+-- exception can't interrupt. The loop runs on a thread of its own there, so
+-- the caller can still be killed, and closing the listening socket then ends
+-- the loop.
+acceptLoop :: IO a -> IO a
+#if defined(mingw32_HOST_OS)
+acceptLoop loop = do
+    result <- newEmptyMVar
+    _ <- forkIO $ try loop >>= putMVar result
+    takeMVar result >>= either (throwIO . someException) return
+  where
+    someException :: SomeException -> SomeException
+    someException = id
+#else
+acceptLoop = id
+#endif
 
 
 --------------------------------------------------------------------------------
