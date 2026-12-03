@@ -105,7 +105,7 @@ Test-suite websockets-tests
   Type:             exitcode-stdio-1.0
   Hs-source-dirs:   src tests/haskell
   Main-is:          TestSuite.hs
-  Ghc-options:      -Wall
+  Ghc-options:      -Wall -threaded -rtsopts
   C-sources:        cbits/cbits.c
   Default-language: Haskell2010
 
