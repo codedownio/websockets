@@ -11,19 +11,22 @@ import           Control.Applicative            ((<|>))
 import           Control.Concurrent             (forkIO, killThread,
                                                  threadDelay)
 import           Control.Concurrent.Async       (Async, async, cancel)
-import           Control.Exception              (SomeException, catch, handle)
+import           Control.Exception              (SomeException, catch, handle,
+                                                 try)
 import           Control.Monad                  (forM_, forever, replicateM, unless)
 import           Data.IORef                     (IORef, newIORef, readIORef,
                                                  writeIORef)
 
 --------------------------------------------------------------------------------
 import qualified Data.ByteString.Lazy           as BL
+import qualified Data.ByteString.Lazy.Char8     as BL8
 import           Data.Text                      (Text)
 import           System.Environment             (getEnvironment)
 import           System.Timeout                 (timeout)
 import           Test.Framework                 (Test, testGroup)
 import           Test.Framework.Providers.HUnit (testCase)
-import           Test.HUnit                     (Assertion, assert, (@=?))
+import           Test.HUnit                     (Assertion, assert,
+                                                 assertFailure, (@=?))
 import           Test.QuickCheck                (Arbitrary, arbitrary)
 import           Test.QuickCheck.Gen            (Gen (..))
 import           Test.QuickCheck.Random         (newQCGen)
@@ -37,14 +40,16 @@ import           Network.WebSockets.Tests.Util
 --------------------------------------------------------------------------------
 tests :: Test
 tests = testGroup "Network.WebSockets.Server.Tests"
-    [ testCase "simple server/client" testSimpleServerClient
-    , testCase "bulk server/client"   testBulkServerClient
-    , testCase "onPong"               testOnPong
-    , testCase "ipv6 server"          testIpv6Server
-    , testCase "reject request"       testRejectRequest
-    , testCase "stop the server"      testStopServer
-    , testCase "interrupted send"     testInterruptedSend
-    , testCase "interrupted receive"  testInterruptedReceive
+    [ testCase "simple server/client"         testSimpleServerClient
+    , testCase "bulk server/client"           testBulkServerClient
+    , testCase "onPong"                       testOnPong
+    , testCase "ipv6 server"                  testIpv6Server
+    , testCase "reject request"               testRejectRequest
+    , testCase "stop the server"              testStopServer
+    , testCase "interrupted send"             testInterruptedSend
+    , testCase "interrupted send, compressed" testInterruptedSendCompressed
+    , testCase "abandon a stalled client"     testAbandonStalledClient
+    , testCase "interrupted receive"          testInterruptedReceive
     ]
 
 
@@ -203,26 +208,51 @@ expectCloseException conn msg = act `catch` handler
 -- | Kill a sender partway through a large message: the client sees only whole
 -- messages.
 testInterruptedSend :: Assertion
-testInterruptedSend = do
-    serverThread <- async $ runServer "127.0.0.1" 42942 server
+testInterruptedSend = interruptedSend 42942 defaultConnectionOptions
+
+
+--------------------------------------------------------------------------------
+-- | The same with compression, where a message lost mid-send breaks every later
+-- one.
+testInterruptedSendCompressed :: Assertion
+testInterruptedSendCompressed = interruptedSend 42944 defaultConnectionOptions
+    { connectionCompressionOptions =
+        PermessageDeflateCompression defaultPermessageDeflate
+    }
+
+
+--------------------------------------------------------------------------------
+interruptedSend :: Int -> ConnectionOptions -> Assertion
+interruptedSend port opts = do
+    serverThread <- async $ runServerWithOptions serverOpts server
     waitSome
-    received <- runClient "127.0.0.1" 42942 "/" client
+    received <- runClientWith "127.0.0.1" port "/" opts [] client
     cancel serverThread
-    all (`elem` [big, "after"]) received @=? True
-    length (filter (== "after") received) @=? rounds
+    all (`elem` (big : afters)) received @=? True
+    afters @=? filter (/= big) received
   where
+    serverOpts = defaultServerOptions
+        { serverHost              = "127.0.0.1"
+        , serverPort              = port
+        , serverConnectionOptions = opts
+        }
+
     rounds = 20 :: Int
-    big = BL.replicate (8 * 1024 * 1024) 120
+    afters = [BL8.pack ("after " ++ show i) | i <- [1 .. rounds]]
+    -- Incompressible, so it's large on the wire
+    big = BL.pack $ take (2 * 1024 * 1024) $
+        map (fromIntegral . (`div` 65536)) $
+        iterate (\x -> (x * 1103515245 + 12345) `mod` 2147483648) (1 :: Int)
 
     server :: ServerApp
     server pending = do
         conn <- acceptRequest pending
-        forM_ [1 .. rounds] $ \_ -> do
-            sender <- forkIO $ sendTextData conn big
+        forM_ afters $ \after -> do
+            sender <- forkIO $ sendBinaryData conn big
             threadDelay 1000
             killThread sender
-            sendTextData conn ("after" :: BL.ByteString)
-        sendTextData conn ("done" :: BL.ByteString)
+            sendBinaryData conn after
+        sendBinaryData conn ("done" :: BL.ByteString)
         _ <- receiveDataMessage conn `catch` \(_ :: SomeException) -> return (Text "" Nothing)
         return ()
 
@@ -234,6 +264,37 @@ testInterruptedSend = do
             if msg == "done"
                 then return (reverse acc)
                 else go (msg : acc)
+
+
+--------------------------------------------------------------------------------
+-- | The app abandons a client that has stopped reading, and the connection is
+-- closed instead of waiting on the write.
+testAbandonStalledClient :: Assertion
+testAbandonStalledClient = do
+    serverThread <- async $ runServer "127.0.0.1" 42945 server
+    waitSome
+    result <- timeout (20 * 1000 * 1000) $ runClient "127.0.0.1" 42945 "/" client
+    cancel serverThread
+    case result of
+        Just (Left _)    -> return ()
+        Just (Right msg) -> assertFailure $
+            "received all " ++ show (BL.length msg) ++ " bytes"
+        Nothing          -> assertFailure "the connection was never closed"
+  where
+    -- More than the socket buffers hold, so the write stalls
+    big = BL.replicate (64 * 1024 * 1024) 120
+
+    server :: ServerApp
+    server pending = do
+        conn <- acceptRequest pending
+        sender <- forkIO $ sendBinaryData conn big
+        threadDelay (100 * 1000)
+        killThread sender
+
+    client :: ClientApp (Either ConnectionException BL.ByteString)
+    client conn = do
+        threadDelay (500 * 1000)
+        try (receiveData conn)
 
 
 --------------------------------------------------------------------------------
