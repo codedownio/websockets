@@ -15,6 +15,10 @@ module Network.WebSockets.Stream
 
 import           Control.Concurrent             (ThreadId, forkIOWithUnmask,
                                                  killThread, myThreadId)
+#if defined(mingw32_HOST_OS)
+import           Control.Concurrent             (forkIO)
+import           Control.Exception              (mask)
+#endif
 import           Control.Concurrent.MVar        (MVar, newEmptyMVar, newMVar,
                                                  putMVar, readMVar, takeMVar,
                                                  withMVar)
@@ -133,7 +137,13 @@ makeStream receive send = do
 
 --------------------------------------------------------------------------------
 makeSocketStream :: S.Socket -> IO Stream
-makeSocketStream socket = makeStream receive send
+makeSocketStream socket = do
+#if defined(mingw32_HOST_OS)
+    pending <- newIORef Nothing
+    makeStream (survivingInterrupt pending receive) send
+#else
+    makeStream receive send
+#endif
   where
     receive = do
         bs <- try $ SB.recv socket 8192
@@ -150,6 +160,27 @@ makeSocketStream socket = makeStream receive send
         SBL.sendAll socket bs
 #else
         forM_ (BL.toChunks bs) (SB.sendAll socket)
+#endif
+
+
+#if defined(mingw32_HOST_OS)
+--------------------------------------------------------------------------------
+-- | With WinIO, a receive interrupted by an asynchronous exception can have
+-- taken bytes off the socket and then drop them. Each receive here runs on a
+-- thread of its own, and one that's interrupted leaves its result to the next.
+survivingInterrupt
+    :: IORef (Maybe (MVar (Either SomeException a))) -> IO a -> IO a
+survivingInterrupt pending io = mask $ \restore -> do
+    result <- readIORef pending >>= \p -> case p of
+        Just r  -> return r
+        Nothing -> do
+            r <- newEmptyMVar
+            _ <- forkIO $ try io >>= putMVar r
+            writeIORef pending (Just r)
+            return r
+    x <- restore (readMVar result)
+    writeIORef pending Nothing
+    either throwIO return x
 #endif
 
 
