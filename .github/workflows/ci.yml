@@ -12,13 +12,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        ghc-version: ['9.8', '9.6', '9.4', '9.2', '9.0']
+        ghc-version:
+          - '9.6'
+          - '9.8'
+          - '9.10'
+          - '9.12'
+          - '9.14'
 
         include:
           - os: windows-latest
-            ghc-version: '9.8'
+            ghc-version: '9.14'
           - os: macos-latest
-            ghc-version: '9.8'
+            ghc-version: '9.14'
 
     steps:
       - uses: actions/checkout@v4
