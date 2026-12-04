@@ -111,7 +111,7 @@ testRfc_6455_5_5_2 =
     testCase "RFC 6455, 5.5: Frame decoder shall fail if control frame payload length > 125 bytes" $
         Left (BL.drop 4 ping126, 4, errMsg) @=? runGetOrFail (Hybi13.parseFrame mempty) ping126
     where
-        errMsg = "Control Frames must not carry payload > 125 bytes!"
+        errMsg = "Control Frames must not carry payload > 125 bytes: 9"
         ping126 = mconcat
            [ "\137\254\NUL~\219\SI\190\252\219\SI\190\252\219\SI\190\252\219"
            , "\SI\190\252\219\SI\190\252\219\SI\190\252\219\SI\190\252\219"
