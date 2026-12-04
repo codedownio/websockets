@@ -10,11 +10,9 @@ module Network.WebSockets.Extensions.Description
     , encodeExtensionDescriptions
     ) where
 
-import           Control.Applicative              ((*>), (<*))
 import qualified Data.Attoparsec.ByteString       as A
 import qualified Data.Attoparsec.ByteString.Char8 as AC8
 import qualified Data.ByteString                  as B
-import           Data.Monoid                      (mconcat, mappend)
 import           Prelude
 
 type ExtensionParam = (B.ByteString, Maybe B.ByteString)

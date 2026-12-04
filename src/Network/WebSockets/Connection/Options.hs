@@ -16,7 +16,6 @@ module Network.WebSockets.Connection.Options
 --------------------------------------------------------------------------------
 import qualified Data.ByteString.Lazy     as BL
 import           Data.Int    (Int64)
-import           Data.Monoid (Monoid (..))
 import           Prelude
 
 
