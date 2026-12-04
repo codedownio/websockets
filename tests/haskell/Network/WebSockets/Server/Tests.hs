@@ -20,6 +20,7 @@ import           Data.IORef                     (IORef, newIORef, readIORef,
 import qualified Data.ByteString.Lazy           as BL
 import           Data.Text                      (Text)
 import           System.Environment             (getEnvironment)
+import           System.Timeout                 (timeout)
 import           Test.Framework                 (Test, testGroup)
 import           Test.Framework.Providers.HUnit (testCase)
 import           Test.HUnit                     (Assertion, assert, (@=?))
@@ -41,6 +42,7 @@ tests = testGroup "Network.WebSockets.Server.Tests"
     , testCase "onPong"               testOnPong
     , testCase "ipv6 server"          testIpv6Server
     , testCase "reject request"       testRejectRequest
+    , testCase "stop the server"      testStopServer
     ]
 
 
@@ -105,6 +107,16 @@ testRejectRequest = withRejectingServer
     handler (RequestRejected _ response) = do
         responseCode response @=? 400
     handler exc  = error $ "Unexpected exception " ++ show exc
+
+
+--------------------------------------------------------------------------------
+testStopServer :: Assertion
+testStopServer = do
+    serverThread <- async $ runServer "127.0.0.1" 42946 (\_ -> return ())
+    waitSome
+    stopped <- timeout (5 * 1000 * 1000) (cancel serverThread)
+    Just () @=? stopped
+
 
 --------------------------------------------------------------------------------
 testOnPong :: Assertion
