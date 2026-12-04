@@ -19,7 +19,6 @@ import           Control.Exception                     (Exception)
 import           Data.Binary.Get                       (getWord16be, runGet)
 import qualified Data.ByteString.Lazy                  as BL
 import           Data.Int                              (Int64)
-import           Data.Monoid                           (mappend)
 import           Network.WebSockets.Connection.Options
 import           Network.WebSockets.Types
 

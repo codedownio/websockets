@@ -33,8 +33,6 @@ import           Data.ByteString.Char8                 ()
 import qualified Data.ByteString.Lazy                  as BL
 import           Data.Digest.Pure.SHA                  (bytestringDigest, sha1)
 import           Data.IORef
-import           Data.Monoid                           (mappend, mconcat,
-                                                        mempty)
 import           Data.Tuple                            (swap)
 import           System.Entropy                        as R
 import           System.Random                         (RandomGen, newStdGen)

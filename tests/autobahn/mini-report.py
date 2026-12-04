@@ -7,23 +7,24 @@ import sys
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('report', help='JSON report')
+    parser.add_argument('reports', nargs='+', help='JSON reports')
     options = parser.parse_args()
-
-    with open(options.report) as f:
-        report = json.load(f)
 
     behaviors = {}
 
-    for server in report:
-        server_report = report[server]
-        for case_name in server_report:
-            case_report = server_report[case_name]
-            behavior = case_report['behavior']
-            if behavior in behaviors:
-                behaviors[behavior] += [case_name]
-            else:
-                behaviors[behavior] = [case_name]
+    for path in options.reports:
+        with open(path) as f:
+            report = json.load(f)
+
+        for server in report:
+            server_report = report[server]
+            for case_name in server_report:
+                case_report = server_report[case_name]
+                behavior = case_report['behavior']
+                if behavior in behaviors:
+                    behaviors[behavior] += [case_name]
+                else:
+                    behaviors[behavior] = [case_name]
 
     if 'FAILED' in behaviors:
         print(' Failed cases:')

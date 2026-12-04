@@ -48,7 +48,7 @@ module Network.WebSockets.Connection
 import           Control.Concurrent                              (forkIO,
                                                                   threadDelay)
 import qualified Control.Concurrent.Async                        as Async
-import           Control.Concurrent.MVar                         (MVar, newEmptyMVar, newMVar, tryPutMVar, withMVar)
+import           Control.Concurrent.MVar                         (MVar, newEmptyMVar, tryPutMVar)
 import           Control.Exception                               (AsyncException,
                                                                   fromException,
                                                                   handle,
@@ -180,17 +180,16 @@ acceptRequestWith pc ar = case find (flip compatible request) protocols of
         parse <- foldM (\x ext -> extParse ext x) parseRaw exts
 
         sentRef <- newIORef False
-        sendLock <- newMVar ()
         heartbeat <- newEmptyMVar
         let connection = Connection
-                { connectionOptions   = options
-                , connectionType      = ServerConnection
-                , connectionProtocol  = protocol
-                , connectionParse     = parse
-                , connectionWrite     = write
-                , connectionHeartbeat = heartbeat
-                , connectionSentClose = sentRef
-                , connectionSendLock  = sendLock
+                { connectionOptions     = options
+                , connectionType        = ServerConnection
+                , connectionProtocol    = protocol
+                , connectionParse       = parse
+                , connectionWrite       = write
+                , connectionHeartbeat   = heartbeat
+                , connectionSentClose   = sentRef
+                , connectionExclusively = Stream.exclusively (pendingStream pc)
                 }
 
         pendingOnAccept pc connection
@@ -254,26 +253,26 @@ rejectRequest pc body = rejectRequestWith pc
 
 --------------------------------------------------------------------------------
 data Connection = Connection
-    { connectionOptions   :: !ConnectionOptions
-    , connectionType      :: !ConnectionType
-    , connectionProtocol  :: !Protocol
-    , connectionHeartbeat :: !(MVar BL.ByteString)
+    { connectionOptions     :: !ConnectionOptions
+    , connectionType        :: !ConnectionType
+    , connectionProtocol    :: !Protocol
+    , connectionHeartbeat   :: !(MVar BL.ByteString)
     -- ^ This MVar is filled whenever a pong is received.  This is used by
     -- 'withPingPong' to timeout the connection if a pong is not received.
-    , connectionParse     :: !(IO (Maybe Message))
-    , connectionWrite     :: !([Message] -> IO ())
-    , connectionSentClose :: !(IORef Bool)
+    , connectionParse       :: !(IO (Maybe Message))
+    , connectionWrite       :: !([Message] -> IO ())
+    , connectionSentClose   :: !(IORef Bool)
     -- ^ According to the RFC, both the client and the server MUST send a close
     -- control message to each other. Either party can initiate the first close
     -- message but then the other party must respond. Finally, the server is in
     -- charge of closing the TCP connection. This IORef tracks if we have sent a
     -- close message and are waiting for the peer to respond.
-    , connectionSendLock  :: !(MVar ())
-    -- ^ Serializes 'sendAll' so that the 'connectionSentClose' check and the
-    -- underlying write happen atomically. Without this, two threads writing to
-    -- the same connection (e.g. a proxy forwarding data while another thread
-    -- sends the close reply) could pass the sent-close check and then have
-    -- their writes reordered, emitting a data frame after the close frame.
+    , connectionExclusively :: !(IO () -> IO ())
+    -- ^ Runs a send as one unit, see 'Stream.exclusively'. Nothing else is
+    -- sent meanwhile, so the 'connectionSentClose' check and the write can't
+    -- be reordered against another thread's (a data frame after the close
+    -- frame), and a send that has started finishes even if its caller is
+    -- interrupted.
     }
 
 
@@ -330,16 +329,14 @@ send conn = sendAll conn . return
 
 sendAll :: Connection -> [Message] -> IO ()
 sendAll _    []   = return ()
-sendAll conn msgs =
-    withMVar (connectionSendLock conn) $ \() -> do
-        alreadySentClose <- readIORef (connectionSentClose conn)
-        case alreadySentClose of
-            True ->
-                when (any isDataMessage msgs) $ throwIO ConnectionSentClose
-            False -> do
-                when (any isCloseMessage msgs) $
-                    writeIORef (connectionSentClose conn) True
-                connectionWrite conn msgs
+sendAll conn msgs = connectionExclusively conn $ do
+    readIORef (connectionSentClose conn) >>= \case
+        True ->
+            when (any isDataMessage msgs) $ throwIO ConnectionSentClose
+        False -> do
+            when (any isCloseMessage msgs) $
+                writeIORef (connectionSentClose conn) True
+            connectionWrite conn msgs
   where
     isCloseMessage (ControlMessage (Close _ _)) = True
     isCloseMessage _                            = False

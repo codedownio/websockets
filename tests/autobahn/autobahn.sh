@@ -1,34 +1,29 @@
-#!/usr/bin/bash
+#!/usr/bin/env bash
 set -o errexit -o pipefail
 
-# Finding the right python
-AUTOBAHN_PYTHON="python2.7"
-
 # Note that this script will be executed from the project root.
-AUTOBAHN_ENV="$HOME/.virtualenvs/autobahn"
-echo "Setting up virtualenv..."
-if [[ ! -e "$AUTOBAHN_ENV" ]]; then
-    virtualenv --python="$AUTOBAHN_PYTHON" "$AUTOBAHN_ENV"
-    source "$AUTOBAHN_ENV/bin/activate"
-    pip install 'autobahn>=0.18'
-    pip install autobahntestsuite
-else
-    source "$AUTOBAHN_ENV/bin/activate"
-fi
+echo "Building websockets server..."
+cabal build websockets-autobahn -f Example
+SERVER="$(cabal list-bin websockets-autobahn -f Example)"
 
 echo "Launching websockets server in background..."
-(cabal run websockets-autobahn -f Example) & WEBSOCKETS_AUTOBAHN_PID="$!"
+"$SERVER" & WEBSOCKETS_AUTOBAHN_PID="$!"
+trap 'kill "$WEBSOCKETS_AUTOBAHN_PID"' EXIT
 
-sleep 10
-
-echo "Getting config..."
-cp tests/autobahn/fuzzingclient.json .
+for _ in $(seq 30); do
+    (exec 3<>/dev/tcp/127.0.0.1/9001) 2>/dev/null && break
+    sleep 1
+done
 
 echo "Running autobahn testsuite..."
-wstest -m fuzzingclient
-
-echo "Killing websockets server..."
-kill "$WEBSOCKETS_AUTOBAHN_PID"
+rm -rf reports
+for group in $(python3 tests/autobahn/split-spec.py \
+        tests/autobahn/fuzzingclient.json reports/specs /reports); do
+    timeout 15m docker run --rm --network host --user "$(id -u):$(id -g)" \
+        -v "$PWD/reports:/reports" \
+        crossbario/autobahn-testsuite \
+        wstest --mode fuzzingclient --spec "/reports/specs/$group.json"
+done
 
 echo "Producing report..."
-python tests/autobahn/mini-report.py reports/servers/index.json
+python3 tests/autobahn/mini-report.py reports/*/index.json

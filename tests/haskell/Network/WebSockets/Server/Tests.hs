@@ -1,6 +1,5 @@
 --------------------------------------------------------------------------------
-{-# LANGUAGE OverloadedStrings   #-}
-{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE OverloadedStrings #-}
 module Network.WebSockets.Server.Tests
     ( tests
     ) where
@@ -11,8 +10,9 @@ import           Control.Applicative            ((<|>))
 import           Control.Concurrent             (forkIO, killThread,
                                                  threadDelay)
 import           Control.Concurrent.Async       (Async, async, cancel)
-import           Control.Exception              (SomeException, catch, handle)
-import           Control.Monad                  (forever, replicateM, unless)
+import           Control.Exception              (SomeException, catch, handle,
+                                                 try)
+import           Control.Monad                  (forM_, forever, replicateM, unless)
 import           Data.IORef                     (IORef, newIORef, readIORef,
                                                  writeIORef)
 
@@ -23,7 +23,8 @@ import           System.Environment             (getEnvironment)
 import           System.Timeout                 (timeout)
 import           Test.Framework                 (Test, testGroup)
 import           Test.Framework.Providers.HUnit (testCase)
-import           Test.HUnit                     (Assertion, assert, (@=?))
+import           Test.HUnit                     (Assertion, assert,
+                                                 assertFailure, (@=?))
 import           Test.QuickCheck                (Arbitrary, arbitrary)
 import           Test.QuickCheck.Gen            (Gen (..))
 import           Test.QuickCheck.Random         (newQCGen)
@@ -32,17 +33,22 @@ import           Test.QuickCheck.Random         (newQCGen)
 --------------------------------------------------------------------------------
 import           Network.WebSockets
 import           Network.WebSockets.Tests.Util
+import           TestLib.Server
 
 
 --------------------------------------------------------------------------------
 tests :: Test
 tests = testGroup "Network.WebSockets.Server.Tests"
-    [ testCase "simple server/client" testSimpleServerClient
-    , testCase "bulk server/client"   testBulkServerClient
-    , testCase "onPong"               testOnPong
-    , testCase "ipv6 server"          testIpv6Server
-    , testCase "reject request"       testRejectRequest
-    , testCase "stop the server"      testStopServer
+    [ testCase "simple server/client"         testSimpleServerClient
+    , testCase "bulk server/client"           testBulkServerClient
+    , testCase "onPong"                       testOnPong
+    , testCase "ipv6 server"                  testIpv6Server
+    , testCase "reject request"               testRejectRequest
+    , testCase "stop the server"              testStopServer
+    , testCase "interrupted send"             testInterruptedSend
+    , testCase "interrupted send, compressed" testInterruptedSendCompressed
+    , testCase "abandon a stalled client"     testAbandonStalledClient
+    , testCase "interrupted receive"          testInterruptedReceive
     ]
 
 
@@ -148,10 +154,6 @@ sample = do
 
 
 --------------------------------------------------------------------------------
-waitSome :: IO ()
-waitSome = threadDelay $ 200 * 1000
-
---------------------------------------------------------------------------------
 withEchoServer :: String -> Int -> BL.ByteString -> IO a -> IO a
 withEchoServer host port expectedClose action = do
     cRef <- newIORef False
@@ -195,3 +197,89 @@ expectCloseException conn msg = act `catch` handler
         handler ConnectionClosed = error "Unexpected connection closed"
         handler (ParseException _) = error "Unexpected parse exception"
         handler (UnicodeException _) = error "Unexpected unicode exception"
+
+
+--------------------------------------------------------------------------------
+-- | Kill a sender partway through a large message: the client sees only whole
+-- messages.
+testInterruptedSend :: Assertion
+testInterruptedSend = interruptedSend 42942 defaultConnectionOptions
+
+
+--------------------------------------------------------------------------------
+-- | The same with compression, where a message lost mid-send breaks every later
+-- one.
+testInterruptedSendCompressed :: Assertion
+testInterruptedSendCompressed = interruptedSend 42944 defaultConnectionOptions
+    { connectionCompressionOptions =
+        PermessageDeflateCompression defaultPermessageDeflate
+    }
+
+
+--------------------------------------------------------------------------------
+-- | The app abandons a client that has stopped reading, and the connection is
+-- closed instead of waiting on the write.
+testAbandonStalledClient :: Assertion
+testAbandonStalledClient = do
+    serverThread <- async $ runServer "127.0.0.1" 42945 server
+    waitSome
+    result <- timeout (20 * 1000 * 1000) $ runClient "127.0.0.1" 42945 "/" client
+    cancel serverThread
+    case result of
+        Just (Left _)    -> return ()
+        Just (Right msg) -> assertFailure $
+            "received all " ++ show (BL.length msg) ++ " bytes"
+        Nothing          -> assertFailure "the connection was never closed"
+  where
+    -- More than the socket buffers hold, so the write stalls
+    big = BL.replicate (64 * 1024 * 1024) 120
+
+    server :: ServerApp
+    server pending = do
+        conn <- acceptRequest pending
+        sender <- forkIO $ sendBinaryData conn big
+        threadDelay (100 * 1000)
+        killThread sender
+
+    client :: ClientApp (Either ConnectionException BL.ByteString)
+    client conn = do
+        threadDelay (500 * 1000)
+        try (receiveData conn)
+
+
+--------------------------------------------------------------------------------
+-- | Interrupt receives partway through large messages: every message still
+-- arrives whole.
+testInterruptedReceive :: Assertion
+testInterruptedReceive = do
+    serverThread <- async $ runServer "127.0.0.1" 42943 server
+    waitSome
+    received <- runClient "127.0.0.1" 42943 "/" client
+    cancel serverThread
+    all (== big) received @=? True
+  where
+    rounds = 40 :: Int
+    -- Read as a frame header, a payload byte gives an unknown opcode
+    big = BL.replicate (4 * 1024 * 1024) 0x8c
+
+    server :: ServerApp
+    server pending = do
+        conn <- acceptRequest pending
+        forM_ [1 .. rounds] $ \_ -> sendBinaryData conn big
+        sendBinaryData conn ("done" :: BL.ByteString)
+        _ <- receiveDataMessage conn `catch` \(_ :: SomeException) -> return (Text "" Nothing)
+        return ()
+
+    client :: ClientApp [BL.ByteString]
+    client conn = go []
+      where
+        go acc = do
+            timeout 1000 (receiveData conn) >>= \case
+                Just "done" -> return (reverse acc)
+                Just msg    -> next (msg : acc)
+                Nothing     -> next acc
+        next acc = do
+            msg <- receiveData conn
+            if msg == "done"
+                then return (reverse acc)
+                else go (msg : acc)

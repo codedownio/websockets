@@ -1,24 +1,10 @@
 --------------------------------------------------------------------------------
--- | The server part of the tests
+-- | The server part of the tests. Run tests/autobahn/autobahn.sh from the
+-- project root to test against it.
 {-# LANGUAGE OverloadedStrings #-}
 module Main
     ( main
     ) where
-
-{-
-
-## once
-virtualenv pyt
-source pyt/bin/activate
-### pip install --upgrade setuptools ### possibly
-pip install autobahntestsuite
-
-## each time
-source pyt/bin/activate
-mkdir -p test && cd test
-wstest -m fuzzingclient
-websockets-autobahn
--}
 
 
 --------------------------------------------------------------------------------
