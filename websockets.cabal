@@ -62,6 +62,9 @@ Library
   Ghc-options:      -Wall
   C-sources:        cbits/cbits.c
   Default-language: Haskell2010
+  Default-extensions:
+    LambdaCase
+    ScopedTypeVariables
 
   Exposed-modules:
     Network.WebSockets
@@ -109,6 +112,9 @@ Test-suite websockets-tests
   Ghc-options:      -Wall -threaded -rtsopts "-with-rtsopts=-N"
   C-sources:        cbits/cbits.c
   Default-language: Haskell2010
+  Default-extensions:
+    LambdaCase
+    ScopedTypeVariables
 
   Other-modules:
     Network.WebSockets
@@ -232,6 +238,9 @@ Benchmark bench-mask
   C-sources:        cbits/cbits.c
   Hs-source-dirs:   benchmarks, src
   Default-language: Haskell2010
+  Default-extensions:
+    LambdaCase
+    ScopedTypeVariables
 
   Other-modules:
     Network.WebSockets.Hybi13.Mask

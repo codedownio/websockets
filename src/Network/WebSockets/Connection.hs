@@ -330,8 +330,7 @@ send conn = sendAll conn . return
 sendAll :: Connection -> [Message] -> IO ()
 sendAll _    []   = return ()
 sendAll conn msgs = connectionExclusively conn $ do
-    alreadySentClose <- readIORef (connectionSentClose conn)
-    case alreadySentClose of
+    readIORef (connectionSentClose conn) >>= \case
         True ->
             when (any isDataMessage msgs) $ throwIO ConnectionSentClose
         False -> do

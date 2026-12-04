@@ -1,8 +1,7 @@
 --------------------------------------------------------------------------------
 -- | Interrupted and abandoned sends over warp, wired up as @wai-websockets@
 -- does, since that package depends on this one.
-{-# LANGUAGE OverloadedStrings   #-}
-{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE OverloadedStrings #-}
 module Network.WebSockets.Warp.Tests
     ( tests
     ) where

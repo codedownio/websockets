@@ -299,20 +299,16 @@ write stream = streamOut stream . Just
 exclusively :: Stream -> IO a -> IO a
 exclusively stream action = mask_ $ do
     -- Blocks, and so can be interrupted, only while another write is going.
-    atomically $ do
-        t <- readTVar turn
-        case t of
-            Free -> writeTVar turn Taken
-            Over -> throwSTM ConnectionClosed
-            _    -> retry
+    atomically $ readTVar turn >>= \case
+        Free -> writeTVar turn Taken
+        Over -> throwSTM ConnectionClosed
+        _    -> retry
     done <- newEmptyMVar
     _ <- (`onException` atomically giveBack) $ forkIOWithUnmask $ \unmask -> do
         tid     <- myThreadId
-        started <- atomically $ do
-            t <- readTVar turn
-            case t of
-                Taken -> writeTVar turn (Writing tid) >> return True
-                _     -> return False
+        started <- atomically $ readTVar turn >>= \case
+            Taken -> writeTVar turn (Writing tid) >> return True
+            _     -> return False
         result  <- if started then try (unmask action) else return closed
         over    <- atomically giveBack
         putMVar done $ case result of
@@ -327,18 +323,15 @@ exclusively stream action = mask_ $ do
 
     -- Whether the stream was closed in the meantime
     giveBack :: STM Bool
-    giveBack = do
-        t <- readTVar turn
-        case t of
-            Over -> return True
-            _    -> writeTVar turn Free >> return False
+    giveBack = readTVar turn >>= \case
+        Over -> return True
+        _    -> writeTVar turn Free >> return False
 
 
 --------------------------------------------------------------------------------
 close :: Stream -> IO ()
 close stream = do
-    turn <- atomically $ swapTVar (streamTurn stream) Over
-    case turn of
+    atomically (swapTVar (streamTurn stream) Over) >>= \case
         Writing tid -> killThread tid
         _           -> return ()
     streamOut stream Nothing

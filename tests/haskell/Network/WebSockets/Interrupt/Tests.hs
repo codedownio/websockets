@@ -1,8 +1,7 @@
 --------------------------------------------------------------------------------
 -- | Sends interrupted at every point of a write, over a transport that stalls
 -- on cue.
-{-# LANGUAGE OverloadedStrings   #-}
-{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE OverloadedStrings #-}
 module Network.WebSockets.Interrupt.Tests
     ( tests
     ) where
@@ -490,8 +489,7 @@ testCloseAtRandom = seeded $ \seed -> newGen seed >>= \gen -> replicateM_ 300 $ 
     -- Everything received until the connection ends
     collect :: Connection -> [BL.ByteString] -> IO [BL.ByteString]
     collect conn acc = do
-        msg <- try (receiveData conn)
-        case msg of
+        try (receiveData conn) >>= \case
             Right bs                       -> collect conn (bs : acc)
             Left (_ :: ConnectionException) -> return (reverse acc)
 
@@ -508,8 +506,7 @@ testCloseRacingSend = seeded $ \seed -> newGen seed >>= \gen -> replicateM_ 2000
     sender <- async $ try $ sendBinaryData (pairSender pair) ("hello" :: BL.ByteString)
     replicateM_ spins yield
     within "closing the stream" $ Stream.close (pairStream pair)
-    sent <- within "the sender to end" $ wait sender
-    case sent of
+    within "the sender to end" (wait sender) >>= \case
         Right ()                    -> return ()
         Left e | isClosed e         -> return ()
                | otherwise          -> assertFailure $ "send ended with " ++ show e

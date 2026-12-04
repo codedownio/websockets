@@ -3,7 +3,6 @@
 {-# LANGUAGE BangPatterns             #-}
 {-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE OverloadedStrings        #-}
-{-# LANGUAGE ScopedTypeVariables      #-}
 module Network.WebSockets.Hybi13.Mask
     ( Mask
     , parseMask

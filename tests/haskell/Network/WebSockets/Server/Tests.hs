@@ -1,6 +1,5 @@
 --------------------------------------------------------------------------------
-{-# LANGUAGE OverloadedStrings   #-}
-{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE OverloadedStrings #-}
 module Network.WebSockets.Server.Tests
     ( tests
     ) where
@@ -324,8 +323,7 @@ testInterruptedReceive = do
     client conn = go []
       where
         go acc = do
-            interrupted <- timeout 1000 (receiveData conn)
-            case interrupted of
+            timeout 1000 (receiveData conn) >>= \case
                 Just "done" -> return (reverse acc)
                 Just msg    -> next (msg : acc)
                 Nothing     -> next acc
