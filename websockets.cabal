@@ -146,6 +146,12 @@ Test-suite websockets-tests
     Network.WebSockets.Types
     Network.WebSockets.Warp.Tests
     Paths_websockets
+    TestLib.Assertions
+    TestLib.Interrupt
+    TestLib.Pipe
+    TestLib.Random
+    TestLib.Server
+    TestLib.Warp
 
   Build-depends:
     HUnit                      >= 1.2 && < 1.7,
