@@ -117,26 +117,28 @@ runServerWithOptions opts app = S.withSocketsDo $
                 Async.withAsyncWithUnmask
                     (\unmask -> unmask (runApp conn (serverConnectionOptions opts) app) `finally` S.close conn)
                     (\_ -> mainThread)
-        in acceptLoop (mask_ mainThread)
+        in
+#if defined(mingw32_HOST_OS)
+            acceptOnSeparateThread (mask_ mainThread)
+#else
+            mask_ mainThread
+#endif
     )
 
 
+#if defined(mingw32_HOST_OS)
 --------------------------------------------------------------------------------
 -- | On threaded Windows, 'S.accept' is a foreign call that an asynchronous
--- exception can't interrupt. The loop runs on a thread of its own there, so
--- the caller can still be killed, and closing the listening socket then ends
--- the loop.
-acceptLoop :: IO a -> IO a
-#if defined(mingw32_HOST_OS)
-acceptLoop loop = do
+-- exception can't interrupt. Running the accepting on a thread of its own
+-- leaves the caller killable, and closing the listening socket then ends it.
+acceptOnSeparateThread :: IO a -> IO a
+acceptOnSeparateThread accepting = do
     result <- newEmptyMVar
-    _ <- forkIO $ try loop >>= putMVar result
+    _ <- forkIO $ try accepting >>= putMVar result
     takeMVar result >>= either (throwIO . someException) return
   where
     someException :: SomeException -> SomeException
     someException = id
-#else
-acceptLoop = id
 #endif
 
 
