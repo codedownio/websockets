@@ -76,12 +76,6 @@ jobs:
       - name: Build documentation
         run: cabal haddock all
 
-      - name: Install virtualenv
-        if: matrix.os == 'ubuntu-latest'
-        run: | 
-          sudo apt-get install --yes virtualenv python2.7-dev
-          pip install virtualenv
-
       - name: Run autobahn tests
         if: matrix.os == 'ubuntu-latest'
         run: bash tests/autobahn/autobahn.sh
